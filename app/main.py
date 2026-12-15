@@ -50,22 +50,40 @@ def chat_endpoint(request: ChatRequest):
 
     try:
 
-        # 1. Retrieve relevant document chunks
-        relevant_chunks = search_similar_chunks(
+       # 1.1 Retrieve relevant document chunks
+        retrieved_results = search_similar_chunks(
             request.message,
             top_k=3
         )
 
-        # 2. Convert retrieved chunks into a single context
-        context = "\n\n".join(relevant_chunks)
+        # 1.2 Print retrieval distances for evaluation
+        for index, result in enumerate(retrieved_results, start=1):
+            print(f"Result {index} - Distance: {result['distance']}")
 
-        # 3. Get conversation history
+        # 1.3 Extract document context
+        if retrieved_results:
+
+            context = "\n\n".join(
+                result["text"]
+                for result in retrieved_results
+            )
+
+        else:
+
+            context = "No relevant information was found in the provided documents."
+
+        # 1.4 Display retrieval status
+        if retrieved_results:
+            print(f"Retrieved {len(retrieved_results)} relevant chunks.")
+        else:
+            print("No relevant document chunks found.")
+        # 2 Get conversation history
         history = conversation_memory.get(
             request.conversation_id,
             []
         )
 
-        # 4. Keep recent conversation history
+        # 3. Keep recent conversation history
         recent_history = history[-MAX_HISTORY_MESSAGES:]
 
         # 5. Format conversation history
