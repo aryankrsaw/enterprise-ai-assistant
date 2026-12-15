@@ -5,3 +5,4 @@ ollama
 pymupdf
 sentence-transformers
 chromadb
+google-genai
