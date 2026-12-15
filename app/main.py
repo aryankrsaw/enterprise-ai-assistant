@@ -1,95 +1,138 @@
-from fastapi import FastAPI
-from ollama import Client
+
+from fastapi import FastAPI, HTTPException
+from google import genai
+
 from app.constants import SYSTEM_PROMPT
 from app.model import ChatRequest, ChatResponse
-from app.config import OLLAMA_API_KEY, OLLAMA_HOST, OLLAMA_MODEL
+from app.config import GEMINI_API_KEY
 from app.rag.retrieval import search_similar_chunks
 
 
-app = FastAPI()
+# --------------------------------------------------
+# FastAPI Application
+# --------------------------------------------------
 
-client = Client(
-    host=OLLAMA_HOST,
-    headers={
-        "Authorization": f"Bearer {OLLAMA_API_KEY}"
-    }
+app = FastAPI(
+    title="Enterprise AI Assistant",
+    description="AI Assistant powered by Gemini and RAG",
+    version="1.0.0"
 )
-print("Connection completed to Ollama...")
+
+
+# --------------------------------------------------
+# Gemini Client Configuration
+# --------------------------------------------------
+
+client = genai.Client(
+    api_key=GEMINI_API_KEY
+)
+
+GEMINI_MODEL = "gemini-3.5-flash-lite"
+
+print("Gemini connection initialized successfully.")
+
+
+# --------------------------------------------------
+# Conversation Memory
+# --------------------------------------------------
 
 conversation_memory = {}
+
 MAX_HISTORY_MESSAGES = 10
+
+
+# --------------------------------------------------
+# Chat Endpoint
+# --------------------------------------------------
 
 @app.post("/chat", response_model=ChatResponse)
 def chat_endpoint(request: ChatRequest):
 
-    # Retrieve relevant chunks from the PDF
-    relevant_chunks = search_similar_chunks(
-        request.message,
-        top_k=3
-    )
+    try:
 
-    # Convert retrieved chunks into a single context
-    context = "\n\n".join(relevant_chunks)
+        # 1. Retrieve relevant document chunks
+        relevant_chunks = search_similar_chunks(
+            request.message,
+            top_k=3
+        )
 
-    history = conversation_memory.get(
-        request.conversation_id,
-        []
-    )
+        # 2. Convert retrieved chunks into a single context
+        context = "\n\n".join(relevant_chunks)
 
-    # Store the new user message
-    history.append({
-        "role": "user",
-        "content": request.message
-    })
+        # 3. Get conversation history
+        history = conversation_memory.get(
+            request.conversation_id,
+            []
+        )
 
-    # Keep only recent conversation
-    recent_history = history[-MAX_HISTORY_MESSAGES:]
+        # 4. Keep recent conversation history
+        recent_history = history[-MAX_HISTORY_MESSAGES:]
 
-    # Create RAG prompt
-    rag_prompt = f"""
-        Use the following context to answer the user's question.
+        # 5. Format conversation history
+        history_context = "\n".join(
+            [
+                f"{message['role']}: {message['content']}"
+                for message in recent_history
+            ]
+        )
 
-        Context:
-        {context}
+        # 6. Construct final RAG prompt
+        final_prompt = f"""
+            {SYSTEM_PROMPT}
 
-        Question:
-        {request.message}
+            Previous Conversation:
+            {history_context}
 
-        Instructions:
-        - Answer using only the provided context.
-        - Do not make up information.
-        - If the answer is not present in the context, say that you don't know.
-    """
+            Relevant Context from Documents:
+            {context}
 
-    # Messages sent to the LLM
-    messages = [
-        {
-            "role": "system",
-            "content": SYSTEM_PROMPT
-        },
-        *recent_history[:-1],
-        {
+            Current User Question:
+            {request.message}
+
+            Instructions:
+            - Answer using the provided document context.
+            - Use conversation history only to understand the current question.
+            - Do not invent information.
+            - If the answer is not available in the document context,
+              clearly state that you don't know.
+            - Provide a clear and helpful answer.
+        """
+
+        # 7. Call Gemini API
+        model_response = client.interactions.create(
+            model=GEMINI_MODEL,
+            input=final_prompt
+        )
+
+        # 8. Extract generated response
+        assistant_message = model_response.output_text
+
+        # 9. Update conversation memory
+        history.append({
             "role": "user",
-            "content": rag_prompt
-        }
-    ]
+            "content": request.message
+        })
 
-    # Calling LLM
-    model_response = client.chat(
-        model=OLLAMA_MODEL,
-        messages=messages
-    )
+        history.append({
+            "role": "assistant",
+            "content": assistant_message
+        })
 
-    assistant_message = model_response["message"]["content"]
+        # 10. Limit stored history
+        conversation_memory[request.conversation_id] = (
+            history[-MAX_HISTORY_MESSAGES:]
+        )
 
-    # Store assistant response
-    history.append({
-        "role": "assistant",
-        "content": assistant_message
-    })
+        # 11. Return response
+        return ChatResponse(
+            response=assistant_message
+        )
 
-    conversation_memory[request.conversation_id] = history
+    except Exception as e:
 
-    return ChatResponse(
-        response=assistant_message
-    )
+        print(f"Chat endpoint error: {str(e)}")
+
+        raise HTTPException(
+            status_code=500,
+            detail="An error occurred while processing your request."
+        )
